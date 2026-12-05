@@ -159,3 +159,19 @@ def test_resposta_201_sempre_tem_metadata_mesmo_quando_ausente_na_requisicao(fak
     criado = _novo(fake).feedback.create(request_id=REQUEST_ID_DO_FAKE, valor=4)
     assert "metadata" not in fake.ultima()["corpo"]
     assert criado["metadata"] == {}
+
+
+def test_trace_id_presente_manda_trace_id_no_corpo_sem_request_id(fake: FakeGateway) -> None:
+    # RN-TR-07/RN-TR-10: o SDK não valida "exatamente um dos dois" — só
+    # repassa o campo certo; o núcleo é quem recusa 400/404.
+    _novo(fake).feedback.create(trace_id="trace-abc", valor=1)
+    corpo = fake.ultima()["corpo"]
+    assert corpo == {"trace_id": "trace-abc", "valor": 1}
+    assert "request_id" not in corpo
+
+
+def test_request_id_presente_continua_mandando_request_id_sem_trace_id(fake: FakeGateway) -> None:
+    _novo(fake).feedback.create(request_id=REQUEST_ID_DO_FAKE, valor=1)
+    corpo = fake.ultima()["corpo"]
+    assert corpo == {"request_id": REQUEST_ID_DO_FAKE, "valor": 1}
+    assert "trace_id" not in corpo

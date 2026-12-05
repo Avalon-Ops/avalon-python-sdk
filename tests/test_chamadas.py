@@ -76,6 +76,62 @@ def test_metadata_com_acento_sobrevive_ascii_no_header(fake: FakeGateway) -> Non
     assert resposta.choices[0].message.content == "olá"
 
 
+def test_construtor_manda_os_4_headers_de_trace_em_toda_chamada_inclusive_models_list(
+    fake: FakeGateway,
+) -> None:
+    cliente = Avalon(
+        api_key="gov_teste", base_url=fake.url,
+        trace_id="trace-1", span_id="span-1", span_name="raiz", parent_span_id="pai-1",
+    )
+    cliente.chat.completions.create(model="@teste/gpt-4", messages=MENSAGENS)
+    headers = fake.ultima()["headers"]
+    assert headers["x-avalon-trace-id"] == "trace-1"
+    assert headers["x-avalon-span-id"] == "span-1"
+    assert headers["x-avalon-span-name"] == "raiz"
+    assert headers["x-avalon-parent-span-id"] == "pai-1"
+
+    cliente.models.list()
+    assert fake.ultima()["headers"]["x-avalon-trace-id"] == "trace-1"
+
+
+def test_por_chamada_vence_o_construtor_campo_a_campo(fake: FakeGateway) -> None:
+    cliente = Avalon(
+        api_key="gov_teste", base_url=fake.url,
+        trace_id="trace-construtor", span_name="raiz-construtor",
+    )
+    cliente.chat.completions.create(
+        model="@teste/gpt-4", messages=MENSAGENS,
+        trace_id="trace-chamada", span_id="span-chamada",
+    )
+    headers = fake.ultima()["headers"]
+    assert headers["x-avalon-trace-id"] == "trace-chamada"
+    assert headers["x-avalon-span-id"] == "span-chamada"
+    assert headers["x-avalon-span-name"] == "raiz-construtor"
+
+
+def test_sem_trace_nenhum_nenhum_header_de_trace_e_enviado(fake: FakeGateway) -> None:
+    _novo(fake).chat.completions.create(model="@teste/gpt-4", messages=MENSAGENS)
+    headers = fake.ultima()["headers"]
+    assert "x-avalon-trace-id" not in headers
+    assert "x-avalon-span-id" not in headers
+    assert "x-avalon-span-name" not in headers
+    assert "x-avalon-parent-span-id" not in headers
+
+
+def test_trace_por_chamada_nao_vaza_para_o_corpo(fake: FakeGateway) -> None:
+    _novo(fake).chat.completions.create(
+        model="@teste/gpt-4", messages=MENSAGENS, trace_id="trace-x", span_name="etapa"
+    )
+    corpo = fake.ultima()["corpo"]
+    assert "trace_id" not in corpo
+    assert "span_name" not in corpo
+
+
+def test_embeddings_trace_por_chamada_funciona_igual(fake: FakeGateway) -> None:
+    _novo(fake).embeddings.create(model="text-embedding-3-small", input="oi", trace_id="trace-emb")
+    assert fake.ultima()["headers"]["x-avalon-trace-id"] == "trace-emb"
+
+
 def test_models_list_cru(fake: FakeGateway) -> None:
     ids = [m.id for m in _novo(fake).models.list()]
     assert ids == ["@teste/gpt-4"]

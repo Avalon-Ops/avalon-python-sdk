@@ -55,6 +55,26 @@ client.feedback.create(request_id=resposta.request_id, valor=1)
 client.feedback.create(request_id=resposta.request_id, valor=4, metadata={"_user": "ana"})
 ```
 
+### Trace e spans (RN-TR-10)
+
+Sem trace, cada requisição já é um trace de 1 span — o id vem no header `x-avalon-trace-id` da resposta. Para agrupar chamadas relacionadas (uma cadeia de fallback, os passos de um agente) informe `trace_id` — e, se quiser, `span_id`, `span_name`, `parent_span_id` — no construtor, valendo para toda chamada do cliente, ou por chamada, que vence o construtor campo a campo. Ausente não manda o header; a validação (formato, tamanho) é do gateway.
+
+```python
+cliente_com_trace = Avalon(trace_id="trace-do-agente", span_name="agente")
+
+cliente_com_trace.chat.completions.create(
+    model="@teste/gpt-4",
+    messages=[{"role": "user", "content": "passo 1"}],
+    span_name="passo-1",
+)
+```
+
+`feedback.create` também aceita `trace_id` no lugar de `request_id` — exatamente um dos dois — para avaliar o trace inteiro pela raiz:
+
+```python
+client.feedback.create(trace_id="trace-do-agente", valor=1)
+```
+
 ### O catálogo da sua organização
 
 No formato OpenAI, com os ids `@slug/modelo` prontos para copiar:
@@ -70,6 +90,7 @@ modelos = client.models.list()
 | `AVALON_API_KEY` | Chave da API (a mesma do console) — obrigatória |
 | `AVALON_BASE_URL` | Opcional: outra instalação (dev/staging), como RAIZ sem `/v1` — o SDK completa. Sem ela, vale `https://api.avalonops.com.br` |
 | `debug` | Só no construtor (não é env): `False` omite request/response do log do gateway — as métricas e o `_user` continuam registrados |
+| `trace_id`, `span_id`, `span_name`, `parent_span_id` | Só no construtor/por chamada (não são env): agrupam chamadas no mesmo trace — veja [Trace e spans](#trace-e-spans-rn-tr-10) |
 
 Ambas (`AVALON_API_KEY`/`AVALON_BASE_URL`) também podem vir no construtor (`api_key`, `base_url`), que vence a env; a base resolvida fica em `client.base_url`.
 
