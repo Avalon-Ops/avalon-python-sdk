@@ -18,13 +18,27 @@ from openai import OpenAI
 
 CABECALHO_REQUEST_ID = "x-avalon-request-id"
 CABECALHO_DEBUG = "x-avalon-debug"
+CABECALHO_TRACE_ID = "x-avalon-trace-id"
+CABECALHO_SPAN_ID = "x-avalon-span-id"
+CABECALHO_SPAN_NAME = "x-avalon-span-name"
+CABECALHO_PARENT_SPAN_ID = "x-avalon-parent-span-id"
 
 # O gateway do SaaS AvalonOps (emenda RN-SDK-02, 24/09): é a base quando nem
 # o construtor nem a env AVALON_BASE_URL apontam para outro lugar — o mesmo
 # desenho do api.portkey.ai embutido no SDK da Portkey.
 URL_PADRAO_SAAS = "https://api.avalonops.com.br"
 
-__all__ = ["CABECALHO_DEBUG", "CABECALHO_REQUEST_ID", "URL_PADRAO_SAAS", "Avalon", "raiz_para_v1"]
+__all__ = [
+    "CABECALHO_DEBUG",
+    "CABECALHO_PARENT_SPAN_ID",
+    "CABECALHO_REQUEST_ID",
+    "CABECALHO_SPAN_ID",
+    "CABECALHO_SPAN_NAME",
+    "CABECALHO_TRACE_ID",
+    "URL_PADRAO_SAAS",
+    "Avalon",
+    "raiz_para_v1",
+]
 
 
 def raiz_para_v1(raiz: str) -> str:
@@ -33,6 +47,24 @@ def raiz_para_v1(raiz: str) -> str:
     URL default: o produto é auto-hospedado."""
     sem_barra = raiz.rstrip("/")
     return sem_barra if sem_barra.endswith("/v1") else sem_barra + "/v1"
+
+
+def _headers_trace(
+    trace_id: str | None,
+    span_id: str | None,
+    span_name: str | None,
+    parent_span_id: str | None,
+) -> dict[str, str]:
+    """RN-TR-10: cada campo mapeia para um header `x-avalon-*`
+    independente — ausente não manda aquele header. A validação (formato,
+    tamanho, header repetido) é do gateway (RN-TR-01); o SDK só repassa."""
+    pares = {
+        CABECALHO_TRACE_ID: trace_id,
+        CABECALHO_SPAN_ID: span_id,
+        CABECALHO_SPAN_NAME: span_name,
+        CABECALHO_PARENT_SPAN_ID: parent_span_id,
+    }
+    return {chave: valor for chave, valor in pares.items() if valor is not None}
 
 
 def _headers_com_metadata(
@@ -71,10 +103,15 @@ class _Completions:
         self,
         *,
         metadata: Mapping[str, str] | None = None,
+        trace_id: str | None = None,
+        span_id: str | None = None,
+        span_name: str | None = None,
+        parent_span_id: str | None = None,
         extra_headers: Mapping[str, str] | None = None,
         **params: Any,
     ) -> Any:
         headers = _headers_com_metadata(self._metadata_base, metadata, extra_headers)
+        headers.update(_headers_trace(trace_id, span_id, span_name, parent_span_id))
         bruto = self._cliente.chat.completions.with_raw_response.create(
             extra_headers=headers, **params
         )
@@ -95,10 +132,15 @@ class _Embeddings:
         self,
         *,
         metadata: Mapping[str, str] | None = None,
+        trace_id: str | None = None,
+        span_id: str | None = None,
+        span_name: str | None = None,
+        parent_span_id: str | None = None,
         extra_headers: Mapping[str, str] | None = None,
         **params: Any,
     ) -> Any:
         headers = _headers_com_metadata(self._metadata_base, metadata, extra_headers)
+        headers.update(_headers_trace(trace_id, span_id, span_name, parent_span_id))
         bruto = self._cliente.embeddings.with_raw_response.create(extra_headers=headers, **params)
         return _anexar_request_id(bruto.parse(), bruto.headers)
 
@@ -110,7 +152,11 @@ class _Feedback:
     def create(
         self,
         *,
-        request_id: str,
+        # RN-TR-07/RN-TR-10: exatamente um dos dois — o SDK não valida,
+        # apenas repassa o campo que veio preenchido; o núcleo decide
+        # 400/404 como hoje.
+        request_id: str | None = None,
+        trace_id: str | None = None,
         # Fix M1 da revisão final ("Logs idênticos à Portkey"): `valor` é
         # INTEIRO na escala da Portkey (-10..10, RN-FE-01/migration 065,
         # governanca-plataforma/src/feedback/validacao.ts) — `float` aqui
@@ -125,7 +171,11 @@ class _Feedback:
         APIStatusError. max_retries=0: é um INSERT sem idempotência no
         gateway — o retry padrão do SDK openai gravaria feedback duas
         vezes."""
-        corpo: dict[str, Any] = {"request_id": request_id, "valor": valor}
+        corpo: dict[str, Any] = {"valor": valor}
+        if request_id is not None:
+            corpo["request_id"] = request_id
+        if trace_id is not None:
+            corpo["trace_id"] = trace_id
         if peso is not None:
             corpo["peso"] = peso
         if metadata is not None:
@@ -143,13 +193,23 @@ class Avalon:
         base_url: str | None = None,
         metadata: Mapping[str, str] | None = None,
         debug: bool | None = None,
+        trace_id: str | None = None,
+        span_id: str | None = None,
+        span_name: str | None = None,
+        parent_span_id: str | None = None,
     ) -> None:
         """`debug` é DO NOT TRACK do gateway (RN-NT-07/08) — só construtor,
         nunca env: `False` faz TODA chamada deste cliente levar
         `x-avalon-debug: 'false'` (string exata) via default_headers do
         cliente openai — o log da requisição grava métricas e `_user`, mas
         omite request/response. `True` ou ausente (default) não envia o
-        header nenhum (nunca mandamos 'true')."""
+        header nenhum (nunca mandamos 'true').
+
+        `trace_id`/`span_id`/`span_name`/`parent_span_id` (RN-TR-10): mesmo
+        ponto do `debug` — cada campo vira um header `x-avalon-*`
+        independente em TODA chamada; por chamada (`chat.completions.create`
+        e `embeddings.create`) os mesmos campos vencem, campo a campo;
+        ausente não manda header. A validação é do gateway (RN-TR-01)."""
         chave = api_key if api_key is not None else os.environ.get("AVALON_API_KEY")
         if not chave:
             raise ValueError("api_key ausente: passe api_key= ou defina a env AVALON_API_KEY.")
@@ -160,8 +220,9 @@ class Avalon:
         self.base_url = raiz_para_v1(raiz)
         # default_headers vai em TODA chamada do cliente openai — inclusive
         # models.list() e o POST /feedback, que não passam pelo merge de
-        # x-metadata por chamada.
+        # x-metadata/trace por chamada.
         cabecalhos_default = {CABECALHO_DEBUG: "false"} if debug is False else {}
+        cabecalhos_default.update(_headers_trace(trace_id, span_id, span_name, parent_span_id))
         self._cliente = OpenAI(api_key=chave, base_url=self.base_url, default_headers=cabecalhos_default)
         base: dict[str, str] = dict(metadata or {})
         self.chat = _Chat(self._cliente, base)

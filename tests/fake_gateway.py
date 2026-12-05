@@ -90,6 +90,15 @@ class _Handler(BaseHTTPRequestHandler):
         corpo: dict[str, Any] = json.loads(self.rfile.read(tamanho) or b"{}")
         self._gravar(corpo)
 
+        # RN-TR-04/07: o núcleo grava o trace de toda chamada de chat/
+        # embeddings (sem header, o trace é a própria requisição) e o
+        # feedback por trace só acha o que foi gravado — o fake lembra os
+        # traces vistos, como o núcleo.
+        if self.path in ("/v1/chat/completions", "/v1/embeddings"):
+            self.server.traces_conhecidos.add(  # type: ignore[attr-defined]
+                self.headers.get("x-avalon-trace-id") or REQUEST_ID_DO_FAKE
+            )
+
         if self.path == "/v1/chat/completions":
             if str(corpo.get("model", "")).startswith("@nega/"):
                 return self._responder(403, _erro("modelo_nao_permitido", "Você não tem permissão para esta ação."))
@@ -101,6 +110,34 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/feedback":
             request_id = str(corpo.get("request_id", ""))
             valor = corpo.get("valor")
+            # Espelho de routes/feedback.ts (RN-TR-07): EXATAMENTE um de
+            # request_id/trace_id — os dois ou nenhum → 400
+            # alvo_feedback_invalido com a frase genérica; trace_id fora da
+            # forma dos headers (vazio, >128, caractere de controle) → 400
+            # trace_id_invalido.
+            tem_requisicao = corpo.get("request_id") is not None
+            tem_trace = corpo.get("trace_id") is not None
+            if tem_requisicao == tem_trace:
+                return self._responder(
+                    400, _erro("alvo_feedback_invalido", MENSAGEM_GENERICA_POLICIA_DE_FORMA)
+                )
+            log_id_do_alvo = request_id
+            if tem_trace:
+                trace_id = corpo["trace_id"]
+                if (
+                    not isinstance(trace_id, str)
+                    or not trace_id
+                    or len(trace_id) > 128
+                    or any(ord(c) < 0x20 or ord(c) == 0x7F for c in trace_id)
+                ):
+                    return self._responder(
+                        400, _erro("trace_id_invalido", MENSAGEM_GENERICA_POLICIA_DE_FORMA)
+                    )
+                # trace inexistente → o MESMO 404 único de request_id
+                # inexistente; conhecido → a avaliação cai na requisição raiz.
+                if trace_id not in self.server.traces_conhecidos:  # type: ignore[attr-defined]
+                    return self._responder(404, _erro("nao_encontrado", "Recurso não encontrado."))
+                log_id_do_alvo = REQUEST_ID_DO_FAKE
             if request_id == REQUEST_ID_ERRO_500:
                 # RN-SDK-05/F5: conta só as chegadas do sentinela de retry —
                 # não polui com os outros testes de feedback do mesmo fake.
@@ -161,7 +198,7 @@ class _Handler(BaseHTTPRequestHandler):
                     metadata[k] = v
             resposta_ok: dict[str, Any] = {
                 "id": "fb-1",
-                "logId": request_id,
+                "logId": log_id_do_alvo,
                 "valor": valor,
                 "peso": peso,
                 "metadata": metadata,
@@ -175,6 +212,7 @@ class FakeGateway:
         self._servidor = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self._servidor.ultima = None  # type: ignore[attr-defined]
         self._servidor.contagem_feedback_erro_500 = 0  # type: ignore[attr-defined]
+        self._servidor.traces_conhecidos = set()  # type: ignore[attr-defined]
         self._thread = threading.Thread(target=self._servidor.serve_forever, daemon=True)
         self._thread.start()
         self.url = f"http://127.0.0.1:{self._servidor.server_address[1]}"
