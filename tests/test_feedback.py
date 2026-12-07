@@ -217,3 +217,43 @@ def test_trace_id_fora_da_forma_dos_headers_e_400_trace_id_invalido(fake: FakeGa
         _novo(fake).feedback.create(trace_id="", valor=1)
     assert capturado.value.status_code == 400
     assert _corpo_do_erro(capturado.value)["erro"]["codigo"] == "trace_id_invalido"
+
+
+# S1 (revisão final do Bloco C): a ordem do núcleo é forma do alvo → valor →
+# peso → metadata → busca. O fake respondia o 404 do trace desconhecido ANTES
+# de validar o resto — mais falante que o núcleo.
+def test_trace_desconhecido_com_valor_invalido_e_400_valor_invalido(fake: FakeGateway) -> None:
+    with pytest.raises(APIStatusError) as capturado:
+        _novo(fake).feedback.create(trace_id="trace-que-ninguem-gravou", valor=99)
+    assert capturado.value.status_code == 400
+    assert _corpo_do_erro(capturado.value)["erro"]["codigo"] == "valor_invalido"
+
+
+@pytest.mark.parametrize(
+    ("extra", "codigo"),
+    [({"peso": 2}, "peso_invalido"), ({"metadata": {"k": "x" * 129}}, "metadata_invalida")],
+)
+def test_trace_desconhecido_com_peso_ou_metadata_invalidos_e_400_da_forma(
+    fake: FakeGateway, extra: dict, codigo: str
+) -> None:
+    with pytest.raises(APIStatusError) as capturado:
+        _novo(fake).feedback.create(trace_id="trace-que-ninguem-gravou", valor=1, **extra)
+    assert capturado.value.status_code == 400
+    assert _corpo_do_erro(capturado.value)["erro"]["codigo"] == codigo
+
+
+def test_request_id_inexistente_com_valor_invalido_e_400_valor_invalido(fake: FakeGateway) -> None:
+    with pytest.raises(APIStatusError) as capturado:
+        _novo(fake).feedback.create(request_id=UUID_INEXISTENTE, valor=99)
+    assert capturado.value.status_code == 400
+    assert _corpo_do_erro(capturado.value)["erro"]["codigo"] == "valor_invalido"
+
+
+# S2 (espelho do N3 do núcleo): a régua do trace_id é ASCII imprimível
+# (0x20–0x7E), 1..128 — acento e controle C1 também são fora da forma.
+@pytest.mark.parametrize("trace_id", ["café", "a\u0085b"])
+def test_trace_id_com_acento_ou_controle_c1_e_400_trace_id_invalido(fake: FakeGateway, trace_id: str) -> None:
+    with pytest.raises(APIStatusError) as capturado:
+        _novo(fake).feedback.create(trace_id=trace_id, valor=1)
+    assert capturado.value.status_code == 400
+    assert _corpo_do_erro(capturado.value)["erro"]["codigo"] == "trace_id_invalido"
