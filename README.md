@@ -57,7 +57,7 @@ client.feedback.create(request_id=resposta.request_id, valor=4, metadata={"_user
 
 ### Trace e spans (RN-TR-10)
 
-Sem trace, cada requisição já é um trace de 1 span — o id vem no header `x-avalon-trace-id` da resposta. Para agrupar chamadas relacionadas (uma cadeia de fallback, os passos de um agente) informe `trace_id` — e, se quiser, `span_id`, `span_name`, `parent_span_id` — no construtor, valendo para toda chamada do cliente, ou por chamada, que vence o construtor campo a campo. Ausente não manda o header; a validação (formato, tamanho) é do gateway.
+Sem trace, cada requisição já é um trace de 1 span — o id vem no header `x-avalon-trace-id` da resposta. Para agrupar chamadas relacionadas (uma cadeia de fallback, os passos de um agente) informe `trace_id` — e, se quiser, `span_id`, `span_name`, `parent_span_id` — no construtor, valendo para toda chamada do cliente, ou por chamada, que vence o construtor campo a campo. Ausente não manda o header; a validação (formato, tamanho) é do gateway. Os valores de `trace_id`, `span_id`, `span_name` e `parent_span_id` precisam ser ASCII imprimível (sem acento nem caractere de controle), de 1 a 128 caracteres — fora disso o gateway responde 400 `trace_invalido`.
 
 ```python
 cliente_com_trace = Avalon(trace_id="trace-do-agente", span_name="agente")
